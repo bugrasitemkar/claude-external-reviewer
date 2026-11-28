@@ -602,6 +602,24 @@ class UnitTests(unittest.TestCase):
         proc = reviewer._run([sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'\\xff ok\\n')"])
         self.assertIn("ok", proc.stdout)
 
+    def test_non_utf8_output_file_is_malformed_not_a_crash(self):
+        out = Path(tempfile.mkdtemp(prefix="er-test-")) / "out.json"
+        self.addCleanup(shutil.rmtree, out.parent, True)
+        out.write_bytes(b'{"verdict": "\xff"}')
+        data, err = reviewer.read_output(out, self.schema)
+        self.assertIsNone(data)
+        self.assertIn("UTF-8", err)
+
+    def test_unrunnable_binary_is_codex_unavailable(self):
+        d = Path(tempfile.mkdtemp(prefix="er-test-"))
+        self.addCleanup(shutil.rmtree, d, True)
+        bogus = d / "codex"
+        bogus.write_text("not a program\n")
+        bogus.chmod(0o755)
+        with self.assertRaises(reviewer.ReviewerError) as ctx:
+            reviewer._run([str(bogus), "--version"])
+        self.assertEqual(ctx.exception.code, reviewer.EXIT_CODEX_UNAVAILABLE)
+
     def test_model_family(self):
         self.assertEqual(reviewer.model_family("gpt-6-luna"), "gpt-6")
         self.assertEqual(reviewer.model_family("gpt-5.6-terra"), "gpt-5.6")

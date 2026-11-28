@@ -253,6 +253,8 @@ def _run(argv: list[str], timeout: int = 120) -> subprocess.CompletedProcess:
         raise ReviewerError(EXIT_CODEX_UNAVAILABLE, f"Permission denied executing {argv[0]}.")
     except subprocess.TimeoutExpired:
         raise ReviewerError(EXIT_TIMEOUT, f"`{' '.join(argv[1:])}` did not finish within {timeout}s.")
+    except OSError as exc:  # e.g. ENOEXEC: the path is executable but not a runnable program
+        raise ReviewerError(EXIT_CODEX_UNAVAILABLE, f"Cannot execute {argv[0]}: {exc}. {INSTALL_HINT}")
 
 
 def codex_version(bin_path: str) -> str:
@@ -467,7 +469,7 @@ def run_codex(argv, prompt_path: Path, cwd: Path, timeout: int, events_path: Pat
     with open(prompt_path, "rb") as stdin, open(events_path, "wb") as out, open(stderr_path, "wb") as err:
         try:
             proc = subprocess.Popen(argv, stdin=stdin, stdout=out, stderr=err, cwd=str(cwd), start_new_session=True)
-        except (FileNotFoundError, PermissionError) as exc:
+        except OSError as exc:  # missing, not permitted, or not a runnable program (ENOEXEC)
             raise ReviewerError(EXIT_CODEX_UNAVAILABLE, f"Cannot execute {argv[0]}: {exc}. {INSTALL_HINT}")
         try:
             rc = proc.wait(timeout=timeout)
@@ -574,6 +576,8 @@ def read_output(out_path: Path, schema: dict) -> tuple[dict | None, str | None]:
         raw = out_path.read_text(encoding="utf-8")
     except OSError:
         return None, "output file missing"
+    except UnicodeDecodeError as exc:
+        return None, f"output is not valid UTF-8 ({exc})"
     if not raw.strip():
         return None, "output file empty"
     try:

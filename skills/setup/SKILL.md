@@ -55,7 +55,7 @@ REVIEWER setup --model "<slug>" --effort "<effort>"
 REVIEWER setup --default-model --effort "<effort>"
 ```
 
-This runs a **real** read-only smoke test with the real review schema, and writes `~/.config/external-reviewer/config.json` only if the test passes. A failure leaves any existing config untouched.
+This runs a **real** read-only smoke test with the real review schema, and writes `${XDG_CONFIG_HOME:-~/.config}/external-reviewer/config.json` only if the test passes. A failure leaves any existing config untouched.
 
 - **Success:** show the printed summary (path, version, login, model, effort, smoke latency, config path). Then tell the user that Claude can now call the `external-reviewer` skill on its own at plan and done checkpoints, or they can invoke `/external-reviewer:external-reviewer` themselves.
 - **Exit 7, unsupported effort:** ask again with the supported levels from the message.
