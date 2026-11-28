@@ -560,11 +560,24 @@ def _decisive_text(rc: int, stderr_text: str, events: dict) -> str:
     return "\n".join(p for p in parts if p)
 
 
-def _last_reconnect(stderr_text: str, events: dict) -> str:
-    """The most recent reconnect notice from error events and stderr, or ''."""
-    notices = [e for e in events.get("errors", []) if RECONNECT_PATTERN.match(e)]
-    notices += [l for l in (stderr_text or "").splitlines() if RECONNECT_PATTERN.match(l)]
-    return "\n".join(notices[-2:])
+def _terminal_rate_limit_reconnect(stderr_text: str, events: dict) -> str:
+    """A rate-limit reconnect notice that ended its channel, or ''.
+
+    Judged by position within each channel (error events, stderr): the notice counts only
+    when nothing but other reconnect notices follows it there, so a recovered rate limit
+    followed by the real error (e.g. "session not found") is not mistaken for quota, and
+    whatever came before it (banners, warnings) is ignored. Lines in the other channel
+    have no reliable order relative to it, so they must not read like an error.
+    """
+    errors = [e for e in events.get("errors", []) if e.strip()]
+    lines = [l for l in (stderr_text or "").splitlines() if l.strip()]
+    for own, other in ((errors, lines), (lines, errors)):
+        if not own or not RECONNECT_PATTERN.match(own[-1]) or not QUOTA_PATTERN.search(own[-1]):
+            continue
+        rest = "\n".join(x for x in other if not RECONNECT_PATTERN.match(x))
+        if not ERRORISH_PATTERN.search(rest):
+            return own[-1]
+    return ""
 
 
 def classify_failure(rc: int, stderr_text: str, events: dict) -> ReviewerError:
@@ -574,15 +587,16 @@ def classify_failure(rc: int, stderr_text: str, events: dict) -> ReviewerError:
     if AUTH_PATTERN.search(decisive):
         return ReviewerError(EXIT_CODEX_UNAVAILABLE, f"Codex authentication failed. Run `codex login`. Details:\n{detail}")
     reconnect_quota = (
-        rc != 0
-        and not events.get("fatal_errors")
-        and not ERRORISH_PATTERN.search(decisive)
-        and QUOTA_PATTERN.search(_last_reconnect(stderr_text, events))
+        _terminal_rate_limit_reconnect(stderr_text, events)
+        if rc != 0 and not events.get("fatal_errors")
+        else ""
     )
     if QUOTA_PATTERN.search(decisive) or reconnect_quota:
-        # A reconnect notice that names a rate limit also counts when nothing else reads like
-        # the real error (only banners or warnings remain): otherwise a --followup would fall
-        # back to a fresh run that spends quota again.
+        # A rate-limit reconnect notice that ended the output also counts (see
+        # _terminal_rate_limit_reconnect): otherwise a --followup would fall back to a fresh
+        # run that spends quota again.
+        if reconnect_quota and reconnect_quota not in detail:
+            detail += "\n" + reconnect_quota
         err = ReviewerError(EXIT_CODEX_ERROR, f"Codex quota or rate limit hit; try again later. Details:\n{detail}")
         err.quota = True
         return err
@@ -663,7 +677,11 @@ def smoke_test(bin_path: str, model, effort: str, timeout: int = SMOKE_TIMEOUT) 
         argv = exec_argv(bin_path, work, model, effort, out, ephemeral=True)
         rc, seconds = run_codex(argv, prompt, work, timeout, events, stderr)
         if rc is None:
-            raise ReviewerError(EXIT_TIMEOUT, f"Smoke test did not finish within {timeout}s; Codex was killed.")
+            raise ReviewerError(
+                EXIT_TIMEOUT,
+                f"Smoke test did not finish within {timeout}s (a fixed limit; --timeout does not apply); "
+                "Codex was killed.",
+            )
         ev = parse_events(events)
         if rc != 0:
             raise classify_failure(rc, stderr.read_text(encoding="utf-8", errors="replace"), ev)
@@ -803,7 +821,11 @@ def setup_check(args) -> int:
         print(
             f"Note: this checked {bin_path} (from {source}), not the configured codex.bin "
             f"{cfg['codex']['bin']}, so the saved config was not updated. "
-            f"Reviews also use the {source} binary while it is set."
+            + (
+                "Reviews also use that binary while EXTERNAL_REVIEWER_CODEX_BIN is set."
+                if source == "EXTERNAL_REVIEWER_CODEX_BIN"
+                else "Reviews use it only when they are passed the same --bin."
+            )
         )
     return EXIT_OK
 
