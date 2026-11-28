@@ -189,6 +189,17 @@ A failure is never reported as `ACCEPTED`.
 - **Quota or rate limit (exit 6):** wait for the limit to reset. The plugin does not retry these.
 - **"Effort 'x' is not supported by <model>":** each model supports its own set of levels, so pick one of the levels listed in the message.
 
+## Known limitations
+
+These only matter when a Codex run fails. The normal review path is unaffected.
+
+- **Failure classification is best-effort.** The script decides between "not logged in" (exit 3), "quota or rate limit" and "other error" (both exit 6) by matching the last error event and the last lines of stderr. An unrelated warning printed just before the real error (for example an MCP server reporting its own 401 or rate limit) can lead to the wrong label. A rate-limit failure preceded by other stderr output may be reported as a plain error. On `--followup` that means a fallback can be skipped or run when it should not. Either way a review makes at most 3 Codex runs. The raw output is always in the run folder.
+- **A non-zero Codex exit discards the result.** If Codex writes a valid review and then exits with an error, the review is treated as failed.
+- **Setup resets the review timeout.** Re-running setup writes `timeoutSeconds` back to 900 unless `--timeout` is passed.
+- **Interrupts exit 6.** Cancelling a background review reports exit 6, the same as a Codex error.
+
+Reports with real Codex error output are welcome. They are the best way to tighten the classification.
+
 ## Privacy
 
 The brief and any project files Codex reads are sent to OpenAI under your Codex account. Claude is instructed never to put secrets or credentials in a brief. Review what's in the repository before asking for a review of sensitive code.

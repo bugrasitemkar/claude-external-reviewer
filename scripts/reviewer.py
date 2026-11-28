@@ -531,8 +531,9 @@ QUOTA_PATTERN = re.compile(
     r"|\b(?:status|http|code)\W{0,3}429\b",
     re.I,
 )
-# Codex's transient retry notices ("Reconnecting... 2/5 (rate limit exceeded)"). They are never
-# the decisive failure, even when they happen to be the last error event or stderr line.
+# Codex's transient retry notices ("Reconnecting... 2/5 (rate limit exceeded)"). They are not
+# the decisive failure, even when they are the last error event or stderr line, unless they
+# are the only evidence there is (see _decisive_text).
 RECONNECT_PATTERN = re.compile(r"^\W*(?:\w+:\s*)?reconnecting\b", re.I)
 
 
