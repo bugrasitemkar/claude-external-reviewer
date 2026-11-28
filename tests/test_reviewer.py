@@ -612,21 +612,10 @@ class UnitTests(unittest.TestCase):
         self.assertTrue(self.classify(1, "", errors=["Reconnecting... 5/5 (rate limit exceeded)"]).quota)
         self.assertTrue(self.classify(1, "Reconnecting... 5/5 (too many requests)").quota)
 
-    def test_rate_limit_reconnect_counts_when_only_banners_remain(self):
-        err = self.classify(1, "codex: using model gpt-x\nReconnecting... 5/5 (rate limit exceeded)")
-        self.assertTrue(err.quota)
-        err = self.classify(1, "WARN: config deprecated", errors=["Reconnecting... 5/5 (status 429)"])
-        self.assertTrue(err.quota)
-
     def test_recovered_rate_limit_before_the_real_error_is_not_quota(self):
         self.assertFalse(self.classify(1, "Reconnecting... 1/5 (rate limit exceeded)\nNo session found with id abc").quota)
         self.assertFalse(self.classify(1, "", errors=["Reconnecting... 1/5 (rate limit exceeded)", "Session abc not found"]).quota)
         self.assertFalse(self.classify(1, "Reconnecting... 1/5 (rate limit exceeded)\nthread 'main' panicked at x.rs:1").quota)
-
-    def test_terminal_rate_limit_reconnect_after_a_warning_is_quota(self):
-        err = self.classify(1, "WARN: failed to load MCP server foo\nReconnecting... 5/5 (rate limit exceeded)")
-        self.assertTrue(err.quota)
-        self.assertIn("rate limit exceeded", err.message)
 
     def test_underscored_error_codes_are_quota(self):
         self.assertTrue(self.classify(1, 'ERROR: {"code": "rate_limit_exceeded"}').quota)

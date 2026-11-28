@@ -87,7 +87,7 @@ Claude can call the `external-reviewer` skill on its own, like an advisor. It do
 /external-reviewer:external-reviewer --followup
 ```
 
-`--followup` resumes the previous Codex thread for the same project, so the reviewer keeps the context of its earlier review. It still re-reads the source before concluding. If that thread can no longer be resumed (for example, the Codex session was pruned), it falls back to a fresh review and says so. Quota errors are never retried.
+`--followup` resumes the previous Codex thread for the same project, so the reviewer keeps the context of its earlier review. It still re-reads the source before concluding. If that thread can no longer be resumed (for example, the Codex session was pruned), it falls back to a fresh review and says so. A recognised quota or rate-limit error is not retried. Recognition is best-effort, so an unrecognised one can cost one extra fresh run (a review never makes more than 3 Codex runs).
 
 Claude treats the result as advice. It checks each medium-or-higher finding against the source, fixes what holds up, and says so explicitly, with evidence, when it disagrees.
 
