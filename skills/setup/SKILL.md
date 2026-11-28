@@ -36,7 +36,7 @@ Tell the user, in one line, which Codex was found (path and version) and that it
 
 ### 2. Choose the model family
 
-Use AskUserQuestion. Offer one option per family from `families`, at most 3, newest-looking first. Add **"Codex default"** as the last option: no `-m` flag, so Codex picks its own default model. Offer it only when at least one effort level appears in the `efforts` list of every model in `families`. Codex picks the model, so only those levels are safe. If there is no such level, leave Codex default out and say why in one line. If there are more than 3 families, the user can type another via "Other".
+Use AskUserQuestion. Offer one option per family from `families`, at most 3, newest-looking first. Add **"Codex default"** as the last option: no `-m` flag, so Codex picks its own default model. Offer it only when at least one effort level appears in the `efforts` list of every model in `families` that reports one. Ignore models with an empty `efforts` list here. Codex picks the model, so only those levels are safe. If there is no such level, leave Codex default out and say why in one line. If there are more than 3 families, the user can type another via "Other".
 
 ### 3. Choose the variant
 
@@ -44,7 +44,7 @@ If the chosen family has more than one model, ask again, showing each slug with 
 
 ### 4. Choose the effort
 
-Ask with the chosen model's `efforts` list. With "Codex default", offer only the levels that appear in the `efforts` list of every model in `families` (Codex picks the model, so only those are safe), in the order `high`, `medium`, `low`, `xhigh`, then any others. Step 2 only offers Codex default when this set is not empty. Mark `recommendedEffort` (`high`) as "(Recommended)" only when it is among the offered levels; otherwise mark the first offered level. Mention that `xhigh`, `max` and `ultra` are slow and use quota faster, and that `ultra` also delegates work to sub-agents. With more than 4 levels, show `high`, `medium`, `low` and `xhigh`, and leave the rest to "Other".
+Ask with the chosen model's `efforts` list. If that list is empty (the catalog reports no levels for the model), don't ask. Use the model's `defaultEffort` if it has one, otherwise `medium`, and tell the user. If the smoke test then rejects it, tell the user to pick another model. With "Codex default", offer only the levels that appear in the `efforts` list of every model in `families` that reports one (Codex picks the model, so only those are safe), in the order `high`, `medium`, `low`, `xhigh`, then any others. Step 2 only offers Codex default when this set is not empty. Mark `recommendedEffort` (`high`) as "(Recommended)" only when it is among the offered levels; otherwise mark the first offered level. Mention that `xhigh`, `max` and `ultra` are slow and use quota faster, and that `ultra` also delegates work to sub-agents. With more than 4 levels, show `high`, `medium`, `low` and `xhigh`, and leave the rest to "Other".
 
 ### 5. Test and save
 
