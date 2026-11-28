@@ -40,7 +40,7 @@ Return a single JSON object matching the provided schema:
 - `verdict`: `ACCEPTED` or `ISSUES`, following the verdict rule.
 - `summary`: your own overall comment, meaning your opinion of the work or plan and the reason for your verdict, in a few sentences. Do not just restate the brief.
 - `issues`: one entry per distinct problem, most severe first, with ids `R1`, `R2`, and so on.
-  - `location` is `path:line` relative to the project root when the issue is tied to code; otherwise `null`.
+  - `location` is `path:line` relative to the project root when the issue is tied to code; otherwise `null`. The line must be the exact line of the faulty code. Take it from a numbered listing (`grep -n`, `nl -ba`, `sed -n 'X,Yp'` with `nl`); never count lines by hand.
   - `evidence` is what you actually saw.
   - `recommendation` is a concrete fix or next step.
 - `unverified`: things you could not check, each with the reason. Use an empty array if there are none.
