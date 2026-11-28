@@ -252,7 +252,10 @@ def _run(argv: list[str], timeout: int = 120) -> subprocess.CompletedProcess:
     except PermissionError:
         raise ReviewerError(EXIT_CODEX_UNAVAILABLE, f"Permission denied executing {argv[0]}.")
     except subprocess.TimeoutExpired:
-        raise ReviewerError(EXIT_TIMEOUT, f"`{' '.join(argv[1:])}` did not finish within {timeout}s.")
+        raise ReviewerError(
+            EXIT_TIMEOUT,
+            f"`{' '.join(argv[1:])}` did not finish within {timeout}s (a fixed limit; --timeout does not apply).",
+        )
     except OSError as exc:  # e.g. ENOEXEC: the path is executable but not a runnable program
         raise ReviewerError(EXIT_CODEX_UNAVAILABLE, f"Cannot execute {argv[0]}: {exc}. {INSTALL_HINT}")
 
@@ -523,14 +526,15 @@ AUTH_PATTERN = re.compile(
     re.I,
 )
 QUOTA_PATTERN = re.compile(
-    r"usage limit|rate[ -]limit(?:ed| exceeded| reached)|too many requests"
-    r"|quota (?:exceeded|reached)|exceeded your (?:current )?quota|insufficient_quota"
+    r"usage[ _-]limit|rate[ _-]limit(?:ed|[ _-](?:exceeded|reached|hit))|too many requests"
+    r"|quota[ _-](?:exceeded|reached|exhausted)|exceeded your (?:current )?quota|insufficient_quota"
     r"|\b(?:status|http|code)\W{0,3}429\b",
     re.I,
 )
 # Codex's transient retry notices ("Reconnecting... 2/5 (rate limit exceeded)"). They are never
 # the decisive failure, even when they happen to be the last error event or stderr line.
 RECONNECT_PATTERN = re.compile(r"^\W*(?:\w+:\s*)?reconnecting\b", re.I)
+ERRORISH_PATTERN = re.compile(r"\b(?:error|panic|fatal|failed|failure|exception|traceback)\b", re.I)
 
 
 def _decisive_text(rc: int, stderr_text: str, events: dict) -> str:
@@ -550,10 +554,17 @@ def _decisive_text(rc: int, stderr_text: str, events: dict) -> str:
             # exhausted on a rate limit), so keep them rather than hide a quota error.
             last = errors[-1] if errors else None
             lines = (stderr_text or "").splitlines()
-        if last:
+        if last and last not in parts:  # a turn.failed message is in both lists
             parts.append(last)
         parts.append("\n".join(lines[-8:]))
     return "\n".join(p for p in parts if p)
+
+
+def _last_reconnect(stderr_text: str, events: dict) -> str:
+    """The most recent reconnect notice from error events and stderr, or ''."""
+    notices = [e for e in events.get("errors", []) if RECONNECT_PATTERN.match(e)]
+    notices += [l for l in (stderr_text or "").splitlines() if RECONNECT_PATTERN.match(l)]
+    return "\n".join(notices[-2:])
 
 
 def classify_failure(rc: int, stderr_text: str, events: dict) -> ReviewerError:
@@ -562,7 +573,16 @@ def classify_failure(rc: int, stderr_text: str, events: dict) -> ReviewerError:
     detail = detail or f"exit code {rc}"
     if AUTH_PATTERN.search(decisive):
         return ReviewerError(EXIT_CODEX_UNAVAILABLE, f"Codex authentication failed. Run `codex login`. Details:\n{detail}")
-    if QUOTA_PATTERN.search(decisive):
+    reconnect_quota = (
+        rc != 0
+        and not events.get("fatal_errors")
+        and not ERRORISH_PATTERN.search(decisive)
+        and QUOTA_PATTERN.search(_last_reconnect(stderr_text, events))
+    )
+    if QUOTA_PATTERN.search(decisive) or reconnect_quota:
+        # A reconnect notice that names a rate limit also counts when nothing else reads like
+        # the real error (only banners or warnings remain): otherwise a --followup would fall
+        # back to a fresh run that spends quota again.
         err = ReviewerError(EXIT_CODEX_ERROR, f"Codex quota or rate limit hit; try again later. Details:\n{detail}")
         err.quota = True
         return err
@@ -771,6 +791,9 @@ def setup_check(args) -> int:
     effort = cfg["codex"]["effort"]
     validate_model_effort(load_catalog(bin_path), model, effort)
     smoke = smoke_test(bin_path, model, effort)
+    configured = os.path.abspath(str(Path(cfg["codex"]["bin"]).expanduser()))
+    if source != "config" and bin_path == configured:
+        source = "config"  # --bin or the env var named the configured binary itself
     if source == "config":
         # Only stamp `verified` when the configured binary is the one that passed.
         cfg["verified"] = {"at": utc_now_iso(), "codexVersion": version, "smokeLatencySeconds": smoke["seconds"]}
@@ -931,8 +954,9 @@ def cmd_review(args) -> int:
         if review is not None:
             break
     if review is None:
+        fallback = f" (This was the fresh fallback review. {followup_note})" if resume_failed_from else ""
         raise ReviewerError(
-            EXIT_MALFORMED, f"Codex output was malformed twice ({malformed}). Run folder: {run_dir}"
+            EXIT_MALFORMED, f"Codex output was malformed twice ({malformed}).{fallback} Run folder: {run_dir}"
         )
 
     final_thread = ev.get("thread_id") or thread_id

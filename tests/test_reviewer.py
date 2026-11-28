@@ -251,6 +251,14 @@ class SetupTests(Base):
         self.assertIn("was not updated", r.stdout)
         self.assertEqual(self.e.config_file.read_bytes(), before)
 
+    def test_check_with_bin_naming_configured_binary_stamps_config(self):
+        self.e.write_config()
+        r = self.e.run("setup", "--check", "--bin", str(self.e.fake))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("was not updated", r.stdout)
+        cfg = json.loads(self.e.config_file.read_text())
+        self.assertNotEqual(cfg["verified"]["at"], "2026-01-01T00:00:00Z")
+
     def test_check_without_config_exits_2(self):
         r = self.e.run("setup", "--check")
         self.assertEqual(r.returncode, 2)
@@ -327,6 +335,12 @@ class ReviewTests(Base):
         self.assertIn("malformed", r.stderr)
         self.assertEqual(len(self.e.exec_calls()), 2)
         self.assertNotIn("ACCEPTED", r.stdout)
+
+    def test_fallback_malformed_twice_mentions_failed_resume(self):
+        self.assertEqual(self.e.review().returncode, 0)
+        r = self.e.review("--followup", FAKE_CODEX_RESUME_MODE="error", FAKE_CODEX_MODE="malformed")
+        self.assertEqual(r.returncode, 5)
+        self.assertIn("fresh fallback review", r.stderr)
 
     def test_empty_output_counts_as_malformed(self):
         r = self.e.review(FAKE_CODEX_MODE="empty")
@@ -597,6 +611,22 @@ class UnitTests(unittest.TestCase):
         # Reconnect notices that are the only evidence still count.
         self.assertTrue(self.classify(1, "", errors=["Reconnecting... 5/5 (rate limit exceeded)"]).quota)
         self.assertTrue(self.classify(1, "Reconnecting... 5/5 (too many requests)").quota)
+
+    def test_rate_limit_reconnect_counts_when_only_banners_remain(self):
+        err = self.classify(1, "codex: using model gpt-x\nReconnecting... 5/5 (rate limit exceeded)")
+        self.assertTrue(err.quota)
+        err = self.classify(1, "WARN: config deprecated", errors=["Reconnecting... 5/5 (status 429)"])
+        self.assertTrue(err.quota)
+
+    def test_underscored_error_codes_are_quota(self):
+        self.assertTrue(self.classify(1, 'ERROR: {"code": "rate_limit_exceeded"}').quota)
+        self.assertTrue(self.classify(1, 'ERROR: {"type": "usage_limit_reached"}').quota)
+        self.assertTrue(self.classify(1, "ERROR: rate limit hit").quota)
+        self.assertTrue(self.classify(1, "ERROR: quota exhausted").quota)
+
+    def test_failed_turn_message_is_not_repeated(self):
+        err = self.classify(1, "", fatal=["context window exceeded"])
+        self.assertEqual(err.message.count("context window exceeded"), 1)
 
     def test_run_tolerates_non_utf8_output(self):
         proc = reviewer._run([sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'\\xff ok\\n')"])
