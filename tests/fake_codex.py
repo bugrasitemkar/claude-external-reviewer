@@ -103,6 +103,20 @@ def main():
     mode = os.environ.get("FAKE_CODEX_MODE", "accepted")
     if len(argv) > 1 and argv[1] == "resume" and os.environ.get("FAKE_CODEX_RESUME_MODE"):
         mode = os.environ["FAKE_CODEX_RESUME_MODE"]
+    if mode == "error_event_malformed":
+        n_path = os.environ["FAKE_CODEX_COUNTER"]
+        n = int(open(n_path).read()) if os.path.exists(n_path) else 0
+        with open(n_path, "w") as fh:
+            fh.write(str(n + 1))
+        out_path = opt(argv, "-o")
+        emit({"type": "thread.started", "thread_id": "thread-fresh-0001"})
+        emit({"type": "error", "message": "Reconnecting... 1/5"})
+        with open(out_path, "w", encoding="utf-8") as fh:
+            if n == 0:
+                fh.write("not json")
+            else:
+                fh.write(json.dumps({"verdict": "ACCEPTED", "summary": "ok", "issues": [], "unverified": []}))
+        return 0
     if mode == "turn_failed_quota":
         emit({"type": "thread.started", "thread_id": "thread-fresh-0001"})
         emit({"type": "turn.failed", "error": {"message": "You've hit your usage limit. Try again later."}})

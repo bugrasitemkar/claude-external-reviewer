@@ -203,13 +203,6 @@ def save_thread(slug: str, thread_id: str, cwd: Path) -> None:
     )
 
 
-def clear_thread(slug: str) -> None:
-    try:
-        thread_file(slug).unlink()
-    except FileNotFoundError:
-        pass
-
-
 # ---------------------------------------------------------------------------
 # Codex discovery and probing
 
@@ -460,13 +453,28 @@ def run_codex(argv, prompt_path: Path, cwd: Path, timeout: int, events_path: Pat
             return None, time.monotonic() - start
         except BaseException:
             # Codex runs in its own session, so a SIGINT/SIGTERM sent to us never reaches it.
-            _kill_tree(proc)
+            # Ignore further signals while killing it, so a second Ctrl-C/SIGTERM can't abort
+            # the cleanup before the SIGKILL escalation.
+            saved = {}
+            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                try:
+                    saved[sig] = signal.signal(sig, signal.SIG_IGN)
+                except (ValueError, OSError):
+                    pass
+            try:
+                _kill_tree(proc)
+            finally:
+                for sig, handler in saved.items():
+                    try:
+                        signal.signal(sig, handler)
+                    except (ValueError, OSError, TypeError):
+                        pass
             raise
     return rc, time.monotonic() - start
 
 
 def parse_events(events_path: Path) -> dict:
-    info: dict = {"thread_id": None, "usage": None, "errors": []}
+    info: dict = {"thread_id": None, "usage": None, "errors": [], "turn_failed": False}
     try:
         lines = events_path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
@@ -489,11 +497,14 @@ def parse_events(events_path: Path) -> dict:
             if not msg and isinstance(ev.get("error"), dict):
                 msg = ev["error"].get("message")
             info["errors"].append(str(msg or ev))
+            if etype == "turn.failed":
+                info["turn_failed"] = True
     return info
 
 
 AUTH_PATTERN = re.compile(
-    r"not logged in|unauthori[sz]ed|\b401\b|authentication (?:failed|required|error)|log ?in again|token (has )?expired",
+    r"not logged in|unauthori[sz]ed|\b401\b|authentication (?:failed|failure|required|error)"
+    r"|(?:log|sign) ?in again|token (?:has |was )?(?:expired|already used)",
     re.I,
 )
 QUOTA_PATTERN = re.compile(r"usage limit|rate limit|\b429\b|quota", re.I)
@@ -508,6 +519,8 @@ def classify_failure(rc: int, stderr_text: str, events: dict) -> ReviewerError:
         err = ReviewerError(EXIT_CODEX_ERROR, f"Codex quota or rate limit hit; try again later. Details:\n{detail}")
         err.quota = True
         return err
+    if rc == 0:
+        return ReviewerError(EXIT_CODEX_ERROR, f"Codex reported a failed turn. Details:\n{detail}")
     return ReviewerError(EXIT_CODEX_ERROR, f"Codex exited with code {rc}. Details:\n{detail}")
 
 
@@ -794,11 +807,14 @@ def cmd_review(args) -> int:
     ev: dict = {}
     seconds = 0.0
     total_seconds = 0.0
+    total_usage: dict | None = None
+    runs = 0
     malformed = None
     attempt = 0
     resume_failed_from = None
     while attempt < 2:
         attempt += 1
+        runs += 1
         suffix = ("" if attempt == 1 else "-retry") + ("-fresh" if resume_failed_from else "")
         out = run_dir / f"last-message{suffix}.json"
         events = run_dir / f"events{suffix}.jsonl"
@@ -814,20 +830,34 @@ def cmd_review(args) -> int:
                 EXIT_TIMEOUT, f"Codex did not finish within {timeout}s and was killed. Run folder: {run_dir}"
             )
         ev = parse_events(events)
+        if isinstance(ev.get("usage"), dict):
+            total_usage = dict(total_usage or {})
+            for k, v in ev["usage"].items():
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    total_usage[k] = total_usage.get(k, 0) + v
         review, malformed = read_output(out, schema) if rc == 0 else (None, None)
-        if rc != 0 or (review is None and ev.get("errors")):
-            # A failed turn can still exit 0; never retry it as "malformed" (that would retry quota errors).
-            err = classify_failure(rc, stderr.read_text(encoding="utf-8", errors="replace"), ev)
-            if thread_id and err.code == EXIT_CODEX_ERROR and not getattr(err, "quota", False):
-                # The saved thread can't be resumed (e.g. the Codex session was pruned):
-                # forget it and run one fresh review instead of failing every --followup.
+        stderr_text = stderr.read_text(encoding="utf-8", errors="replace")
+        failed_turn = False
+        if rc == 0 and review is None and ev.get("errors"):
+            # A failed turn can still exit 0. Treat it as fatal (no "malformed" retry, which would
+            # retry quota errors) when Codex says the turn failed or the error is auth/quota;
+            # a non-fatal `error` event alone still gets the normal malformed-output retry.
+            probe = classify_failure(rc, stderr_text, ev)
+            failed_turn = ev.get("turn_failed") or probe.code == EXIT_CODEX_UNAVAILABLE or probe.quota
+        if rc != 0 or failed_turn:
+            err = classify_failure(rc, stderr_text, ev)
+            if thread_id and attempt == 1 and err.code == EXIT_CODEX_ERROR and not err.quota:
+                # The saved thread could not be resumed (e.g. the Codex session was pruned):
+                # run one fresh review instead. The saved thread is only replaced once that
+                # fresh review succeeds, so a transient outage doesn't lose it.
                 resume_failed_from = thread_id
-                clear_thread(slug)
                 thread_id = None
                 followup_note = (
                     f"Resuming thread {resume_failed_from} failed ({tail(err.message, 1)}); "
                     "ran a fresh review instead."
                 )
+                # Keep prompt.md as the follow-up prompt that was actually sent to the resume.
+                prompt_path = run_dir / "prompt-fresh.md"
                 prompt_path.write_text(build_prompt(brief, followup=False), encoding="utf-8")
                 attempt = 0
                 continue
@@ -856,9 +886,9 @@ def cmd_review(args) -> int:
         "resumeFailedThreadId": resume_failed_from,
         "followupNote": followup_note,
         "normalization": note,
-        "usage": ev.get("usage"),
+        "usage": total_usage,
         "durationSeconds": round(total_seconds, 1),
-        "attempts": attempt,
+        "attempts": runs,
         "cwd": str(cwd),
         "runDir": str(run_dir),
         "resultPath": str(result_path),
@@ -913,7 +943,9 @@ def _interrupt(signum, frame):
 
 def main(argv: list[str] | None = None) -> int:
     for sig in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, _interrupt)
+        # Keep an inherited SIG_IGN (e.g. under nohup), so a detached review survives a hangup.
+        if signal.getsignal(sig) != signal.SIG_IGN:
+            signal.signal(sig, _interrupt)
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)

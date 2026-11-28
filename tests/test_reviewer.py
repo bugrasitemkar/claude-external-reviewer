@@ -405,6 +405,20 @@ class ReviewTests(Base):
         self.assertEqual(result["meta"]["resumeFailedThreadId"], "thread-fresh-0001")
         self.assertIn("ran a fresh review instead", r.stdout)
 
+    def test_transient_resume_and_fresh_failure_keeps_saved_thread(self):
+        self.assertEqual(self.e.review().returncode, 0)
+        thread_files = list((self.e.state_home / "external-reviewer" / "threads").glob("*.json"))
+        before = thread_files[0].read_text()
+        r = self.e.review("--followup", FAKE_CODEX_MODE="error")
+        self.assertEqual(r.returncode, 6)
+        self.assertEqual(len(self.e.exec_calls()), 3)  # first review, failed resume, failed fresh
+        self.assertEqual(thread_files[0].read_text(), before)
+
+    def test_non_fatal_error_event_still_gets_malformed_retry(self):
+        r = self.e.review(FAKE_CODEX_MODE="error_event_malformed")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(self.e.exec_calls()), 2)
+
     def test_followup_quota_error_is_not_retried_fresh(self):
         self.assertEqual(self.e.review().returncode, 0)
         r = self.e.review("--followup", FAKE_CODEX_RESUME_MODE="quota_error")
@@ -417,18 +431,34 @@ class ReviewTests(Base):
         self.assertIn("quota or rate limit", r.stderr)
         self.assertEqual(len(self.e.exec_calls()), 1)
 
+    @staticmethod
+    def _kill_quietly(proc):
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate(timeout=10)
+
+    @staticmethod
+    def _kill_pid_quietly(pid):
+        try:
+            os.kill(pid, 9)
+        except (ProcessLookupError, PermissionError):
+            pass
+
     def test_sigterm_kills_codex_child(self):
         env = dict(self.e.env, FAKE_CODEX_MODE="hang")
         proc = subprocess.Popen(
             [sys.executable, str(REVIEWER), "review", "--brief", str(self.e.brief), "--cwd", str(self.e.project)],
             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
+        self.addCleanup(self._kill_quietly, proc)
         pidfile = self.e.tmp / "pid"
         deadline = time.monotonic() + 20
-        while not pidfile.exists() and time.monotonic() < deadline:
+        # Wait for content, not just existence: the fake creates the file before writing the pid.
+        while not (pidfile.exists() and pidfile.read_text().strip()) and time.monotonic() < deadline:
             time.sleep(0.1)
-        self.assertTrue(pidfile.exists(), "fake codex never started")
+        self.assertTrue(pidfile.exists() and pidfile.read_text().strip(), "fake codex never started")
         child = int(pidfile.read_text())
+        self.addCleanup(self._kill_pid_quietly, child)  # don't leak the 600s sleeper if an assert fails
         proc.terminate()
         proc.communicate(timeout=30)
         self.assertNotEqual(proc.returncode, 0)
