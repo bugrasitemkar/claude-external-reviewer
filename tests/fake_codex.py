@@ -5,10 +5,11 @@ Behaviour is controlled with environment variables:
   FAKE_CODEX_LOGIN    "ok" (default) or "out"
   FAKE_CODEX_MODE     accepted | issues | accepted_with_major | issues_minor_only |
                       malformed | malformed_once | empty | hang | auth_error | quota_error | error |
-                      turn_failed_quota (turn.failed event but exit 0)
+                      turn_failed_quota (turn.failed event but exit 0) |
+                      error_event_malformed (non-fatal error event, malformed output once)
   FAKE_CODEX_RESUME_MODE  overrides FAKE_CODEX_MODE for `exec resume` calls only
   FAKE_CODEX_LOG      file; each invocation appends one JSON line with argv and stdin
-  FAKE_CODEX_COUNTER  file used by malformed_once to count exec calls
+  FAKE_CODEX_COUNTER  file used by malformed_once and error_event_malformed to count exec calls
   FAKE_CODEX_PIDFILE  file the hang mode writes its pid to
 """
 

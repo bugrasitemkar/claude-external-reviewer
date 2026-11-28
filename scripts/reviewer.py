@@ -425,9 +425,10 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         pass
     try:
         proc.wait(timeout=5)
-        return
     except subprocess.TimeoutExpired:
         pass
+    # Always sweep the group: Codex exiting on SIGTERM can leave tool commands it spawned
+    # (same process group) still running.
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
@@ -436,6 +437,25 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
         pass
+
+
+def _kill_tree_shielded(proc: subprocess.Popen) -> None:
+    """_kill_tree with SIGINT/SIGTERM/SIGHUP ignored, so a second signal can't abort the
+    cleanup before the SIGKILL escalation."""
+    saved = {}
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        try:
+            saved[sig] = signal.signal(sig, signal.SIG_IGN)
+        except (ValueError, OSError):
+            pass
+    try:
+        _kill_tree(proc)
+    finally:
+        for sig, handler in saved.items():
+            try:
+                signal.signal(sig, handler)
+            except (ValueError, OSError, TypeError):
+                pass
 
 
 def run_codex(argv, prompt_path: Path, cwd: Path, timeout: int, events_path: Path, stderr_path: Path):
@@ -449,26 +469,11 @@ def run_codex(argv, prompt_path: Path, cwd: Path, timeout: int, events_path: Pat
         try:
             rc = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            _kill_tree(proc)
+            _kill_tree_shielded(proc)
             return None, time.monotonic() - start
         except BaseException:
             # Codex runs in its own session, so a SIGINT/SIGTERM sent to us never reaches it.
-            # Ignore further signals while killing it, so a second Ctrl-C/SIGTERM can't abort
-            # the cleanup before the SIGKILL escalation.
-            saved = {}
-            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-                try:
-                    saved[sig] = signal.signal(sig, signal.SIG_IGN)
-                except (ValueError, OSError):
-                    pass
-            try:
-                _kill_tree(proc)
-            finally:
-                for sig, handler in saved.items():
-                    try:
-                        signal.signal(sig, handler)
-                    except (ValueError, OSError, TypeError):
-                        pass
+            _kill_tree_shielded(proc)
             raise
     return rc, time.monotonic() - start
 
@@ -600,7 +605,11 @@ def smoke_test(bin_path: str, model, effort: str, timeout: int = SMOKE_TIMEOUT) 
             raise classify_failure(rc, stderr.read_text(encoding="utf-8", errors="replace"), ev)
         review, err = read_output(out, schema)
         if review is None and ev.get("errors"):
-            raise classify_failure(rc, stderr.read_text(encoding="utf-8", errors="replace"), ev)
+            # Same rule as a review: only a failed turn or an auth/quota error is fatal; a
+            # non-fatal `error` event (e.g. a reconnect) leaves this a malformed-output failure.
+            failure = classify_failure(rc, stderr.read_text(encoding="utf-8", errors="replace"), ev)
+            if ev.get("turn_failed") or failure.code == EXIT_CODEX_UNAVAILABLE or failure.quota:
+                raise failure
         if review is None:
             raise ReviewerError(EXIT_MALFORMED, f"Smoke test output was malformed: {err}.")
         if review.get("verdict") != "ACCEPTED" or review.get("issues"):
@@ -626,6 +635,11 @@ def cmd_setup(args) -> int:
         raise ReviewerError(
             EXIT_INVALID_INPUT,
             "setup needs exactly one of: --check, --probe, or --effort E with --model M / --default-model.",
+        )
+    if (args.check or args.probe) and (args.model or args.default_model or args.timeout is not None):
+        raise ReviewerError(
+            EXIT_INVALID_INPUT,
+            "--model, --default-model and --timeout only apply when saving a config (with --effort E).",
         )
     if args.probe:
         return setup_probe(args)
@@ -708,7 +722,7 @@ def setup_save(args) -> int:
 
 def setup_check(args) -> int:
     cfg = load_config()
-    bin_path, _ = resolve_codex(args.bin, cfg)
+    bin_path, source = resolve_codex(args.bin, cfg)
     version = codex_version(bin_path)
     login = check_login(bin_path)
     model = cfg["codex"].get("model")
@@ -718,6 +732,11 @@ def setup_check(args) -> int:
     cfg["verified"] = {"at": utc_now_iso(), "codexVersion": version, "smokeLatencySeconds": smoke["seconds"]}
     atomic_write_json(config_path(), cfg)
     _print_setup_summary(bin_path, version, login, model, effort, smoke, config_path())
+    if source != "config":
+        print(
+            f"Note: this checked {bin_path} (from {source}), not the configured codex.bin "
+            f"{cfg['codex']['bin']}. Reviews also use the {source} binary while it is set."
+        )
     return EXIT_OK
 
 
@@ -861,6 +880,8 @@ def cmd_review(args) -> int:
                 prompt_path.write_text(build_prompt(brief, followup=False), encoding="utf-8")
                 attempt = 0
                 continue
+            if resume_failed_from:
+                err.message += f"\n(This was the fresh fallback review. {followup_note})"
             err.message += f"\nRun folder: {run_dir}"
             raise err
         if review is not None:
@@ -954,6 +975,10 @@ def main(argv: list[str] | None = None) -> int:
         return exc.code
     except KeyboardInterrupt:
         print("ERROR: interrupted", file=sys.stderr)
+        return EXIT_CODEX_ERROR
+    except OSError as exc:
+        # e.g. an unwritable state/config directory: keep to the exit-code contract (no traceback, no exit 1).
+        print(f"ERROR: {exc}", file=sys.stderr)
         return EXIT_CODEX_ERROR
 
 
