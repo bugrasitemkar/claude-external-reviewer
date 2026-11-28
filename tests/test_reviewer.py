@@ -239,6 +239,18 @@ class SetupTests(Base):
         cfg = json.loads(self.e.config_file.read_text())
         self.assertNotEqual(cfg["verified"]["at"], "2026-01-01T00:00:00Z")
 
+    def test_check_with_other_binary_leaves_config_untouched(self):
+        self.e.write_config()
+        before = self.e.config_file.read_bytes()
+        other = self.e.tmp / "other" / "codex"
+        other.parent.mkdir()
+        shutil.copy(FAKE, other)
+        other.chmod(0o755)
+        r = self.e.run("setup", "--check", EXTERNAL_REVIEWER_CODEX_BIN=str(other))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("was not updated", r.stdout)
+        self.assertEqual(self.e.config_file.read_bytes(), before)
+
     def test_check_without_config_exits_2(self):
         r = self.e.run("setup", "--check")
         self.assertEqual(r.returncode, 2)
@@ -425,6 +437,13 @@ class ReviewTests(Base):
         self.assertEqual(r.returncode, 6)
         self.assertEqual(len(self.e.exec_calls()), 2)
 
+    def test_fallback_timeout_mentions_failed_resume(self):
+        self.assertEqual(self.e.review().returncode, 0)
+        r = self.e.review("--followup", "--timeout", "2", FAKE_CODEX_RESUME_MODE="error", FAKE_CODEX_MODE="hang")
+        self.assertEqual(r.returncode, 4)
+        self.assertIn("fresh fallback review", r.stderr)
+        self._kill_pid_quietly(int((self.e.tmp / "pid").read_text()))
+
     def test_failed_turn_with_exit_0_is_classified_not_retried(self):
         r = self.e.review(FAKE_CODEX_MODE="turn_failed_quota")
         self.assertEqual(r.returncode, 6)
@@ -470,6 +489,11 @@ class ReviewTests(Base):
         self.e.brief.write_bytes(b"\xff\xfe broken")
         r = self.e.review()
         self.assertEqual(r.returncode, 7)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_ascii_stdout_does_not_crash_review(self):
+        r = self.e.review(PYTHONIOENCODING="ascii")
+        self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("Traceback", r.stderr)
 
     def test_non_utf8_config_exits_2(self):
@@ -560,10 +584,31 @@ class UnitTests(unittest.TestCase):
         self.assertIn("failed turn", err.message)
         self.assertTrue(self.classify(0, "", fatal=["You've hit your usage limit"]).quota)
 
+    def test_last_reconnect_notice_is_not_decisive(self):
+        err = self.classify(1, "Reconnecting... 2/5 (rate limit exceeded)\nERROR: panic in worker",
+                            errors=["Reconnecting... 2/5 (rate limit exceeded, status 429)"])
+        self.assertEqual(err.code, reviewer.EXIT_CODEX_ERROR)
+        self.assertFalse(err.quota)
+
+    def test_terminal_rate_limit_is_still_quota(self):
+        err = self.classify(1, "", errors=["Reconnecting... 5/5", "exceeded retry limit, last status: 429 Too Many Requests"])
+        self.assertTrue(err.quota)
+        self.assertTrue(self.classify(1, "Reconnecting... 1/5\nERROR: You've hit your usage limit.").quota)
+        # Reconnect notices that are the only evidence still count.
+        self.assertTrue(self.classify(1, "", errors=["Reconnecting... 5/5 (rate limit exceeded)"]).quota)
+        self.assertTrue(self.classify(1, "Reconnecting... 5/5 (too many requests)").quota)
+
+    def test_run_tolerates_non_utf8_output(self):
+        proc = reviewer._run([sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'\\xff ok\\n')"])
+        self.assertIn("ok", proc.stdout)
+
     def test_model_family(self):
         self.assertEqual(reviewer.model_family("gpt-6-luna"), "gpt-6")
         self.assertEqual(reviewer.model_family("gpt-5.6-terra"), "gpt-5.6")
         self.assertEqual(reviewer.model_family("o3"), "o3")
+        self.assertEqual(reviewer.model_family("o4-mini"), "o4")
+        self.assertEqual(reviewer.model_family("gpt-4o"), reviewer.model_family("gpt-4o-mini"))
+        self.assertEqual(reviewer.model_family("gpt-test-luna"), "gpt-test")
 
     def test_exit_code_constants(self):
         self.assertEqual(

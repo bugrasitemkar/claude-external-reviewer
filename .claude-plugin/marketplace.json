@@ -1,6 +1,6 @@
 {
-  "name": "external-reviewer-local",
-  "description": "Local marketplace for the external-reviewer plugin",
+  "name": "claude-external-reviewer",
+  "description": "Marketplace for the external-reviewer Claude Code plugin",
   "owner": {
     "name": "Bugra Sitemkar"
   },

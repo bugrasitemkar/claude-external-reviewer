@@ -1,14 +1,28 @@
 # external-reviewer
 
-**external-reviewer** is a Claude Code plugin that gives Claude an advisor-style second opinion from a different model.
+**A second pair of eyes for Claude Code.** Before Claude commits to an approach, and again before it calls the work done, it asks a reviewer from a different model family, [OpenAI Codex](https://developers.openai.com/codex/cli), to check it.
 
-When Claude reaches a checkpoint on non-trivial work, it writes a short brief: the goal, what it did or plans to do, what to inspect, and what to verify. The standalone [Codex CLI](https://developers.openai.com/codex/cli) then investigates your project **read-only** and returns a structured verdict:
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Python 3 stdlib](https://img.shields.io/badge/python-3%20stdlib%20only-informational)
+![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-orange)
 
-- **`ACCEPTED`** or **`ISSUES`**
-- the reviewer's own comment
-- issues classified **minor**, **medium**, **major** or **critical**, each with a location, the evidence and a recommendation
+A single agent tends to anchor on its own work and stop early. external-reviewer gives Claude an advisor-style reviewer:
+- It is **independent**: a different model, with no access to Claude's reasoning.
+- It is **grounded**: it reads your actual project, read-only.
+- It is **structured**: it returns a verdict you can act on.
 
-A single agent tends to anchor on its own work and stop early. A separate reviewer from a different model family catches things the author passed over.
+```
+ Claude  ──writes a brief──▶  reviewer.py  ──codex exec (read-only)──▶  Codex
+   ▲      (goal, what changed,              (schema-validated JSON,       │
+   │       what to verify)                   timeout, retry, cleanup)     │
+   └──── ACCEPTED / ISSUES + comment + minor·medium·major·critical ◀──────┘
+```
+
+What comes back:
+- **`ACCEPTED`** or **`ISSUES`**. The verdict is `ISSUES` whenever anything is medium or worse.
+- **The reviewer's own comment**, its opinion of the work, not a recap.
+- **Issues**, each classified **minor**, **medium**, **major** or **critical**, with a `path:line` location, the evidence it saw and a recommendation.
+- **Unverified items**: what it couldn't check, and why. A gap is reported, never quietly passed.
 
 ## Requirements
 
@@ -18,17 +32,25 @@ A single agent tends to anchor on its own work and stop early. A separate review
 
 ## Install
 
-From inside Claude Code, add this repo as a local marketplace and install the plugin:
+Inside Claude Code:
 
 ```
-/plugin marketplace add /path/to/external-reviewer
-/plugin install external-reviewer@external-reviewer-local
+/plugin marketplace add bugrasitemkar/claude-external-reviewer
+/plugin install external-reviewer@claude-external-reviewer
+/external-reviewer:setup
+```
+
+From a local clone instead:
+
+```
+/plugin marketplace add /path/to/claude-external-reviewer
+/plugin install external-reviewer@claude-external-reviewer
 ```
 
 Or load it for a single session without installing:
 
 ```bash
-claude --plugin-dir /path/to/external-reviewer
+claude --plugin-dir /path/to/claude-external-reviewer
 ```
 
 ## Setup
@@ -140,7 +162,7 @@ The config lives at `~/.config/external-reviewer/config.json`, or under `$XDG_CO
 ```
 
 - `"model": null` means Codex's own default model.
-- **Per-call overrides:** `review --model <slug> --effort <level> --timeout <seconds>`.
+- **Per-call overrides:** `review --model <slug> --effort <level> --timeout <seconds>`. The timeout applies to each Codex run. A review makes at most 3 runs: a failed follow-up resume, a fresh review, and one retry on malformed output.
 - **Codex binary:** set `EXTERNAL_REVIEWER_CODEX_BIN` to use a different one. Precedence is `--bin` > `EXTERNAL_REVIEWER_CODEX_BIN` > config `codex.bin` > `codex` on `PATH`. An explicitly set path that doesn't exist is an error, not a silent fallback.
 - **Run artifacts:** each review's brief, the prompt sent, the raw events, stderr and `result.json` are kept under `~/.local/state/external-reviewer/runs/<project>/<timestamp>/` (or under `$XDG_STATE_HOME`). Nothing is written inside the reviewed project.
 - **`~/.codex/config.toml` is never modified.**
@@ -174,7 +196,7 @@ The brief and any project files Codex reads are sent to OpenAI under your Codex 
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests              # offline tests, using a fake codex
+python3 -m unittest discover -s tests              # offline tests, using a fake codex (no quota)
 claude plugin validate .                           # validate plugin + marketplace manifests
 python3 scripts/reviewer.py setup --check          # live: re-verify against the real Codex
 python3 scripts/reviewer.py review --brief tests/fixtures/planted-bug.brief.md --cwd tests/fixtures/planted-bug --effort low

@@ -243,7 +243,10 @@ def resolve_codex(cli_bin: str | None = None, cfg: dict | None = None) -> tuple[
 
 def _run(argv: list[str], timeout: int = 120) -> subprocess.CompletedProcess:
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        return subprocess.run(
+            argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=timeout, stdin=subprocess.DEVNULL,
+        )
     except FileNotFoundError:
         raise ReviewerError(EXIT_CODEX_UNAVAILABLE, f"Cannot execute {argv[0]}. {INSTALL_HINT}")
     except PermissionError:
@@ -254,7 +257,7 @@ def _run(argv: list[str], timeout: int = 120) -> subprocess.CompletedProcess:
 
 def codex_version(bin_path: str) -> str:
     proc = _run([bin_path, "--version"], timeout=60)
-    out = (proc.stdout or proc.stderr).strip()
+    out = (proc.stdout or "").strip() or (proc.stderr or "").strip()
     if proc.returncode != 0 or not out:
         raise ReviewerError(
             EXIT_CODEX_UNAVAILABLE, f"`{bin_path} --version` failed (exit {proc.returncode}): {tail(proc.stderr)}"
@@ -306,8 +309,8 @@ def listed_models(catalog: list[dict]) -> list[dict]:
 
 
 def model_family(slug: str) -> str:
-    """gpt-6-luna -> gpt-6, gpt-5.6-terra -> gpt-5.6, foo-bar-baz -> foo-bar, o3 -> o3."""
-    m = re.match(r"^(.*?\d+(?:\.\d+)*)(?:-|$)", slug)
+    """gpt-6-luna -> gpt-6, gpt-5.6-terra -> gpt-5.6, gpt-4o-mini -> gpt-4o, foo-bar-baz -> foo-bar, o3 -> o3."""
+    m = re.match(r"^(.*?\d+(?:\.\d+)*[a-z]?)(?:-|$)", slug)
     if m:
         return m.group(1)
     parts = slug.split("-")
@@ -523,20 +526,31 @@ QUOTA_PATTERN = re.compile(
     r"|\b(?:status|http|code)\W{0,3}429\b",
     re.I,
 )
+# Codex's transient retry notices ("Reconnecting... 2/5 (rate limit exceeded)"). They are never
+# the decisive failure, even when they happen to be the last error event or stderr line.
+RECONNECT_PATTERN = re.compile(r"^\W*(?:\w+:\s*)?reconnecting\b", re.I)
 
 
 def _decisive_text(rc: int, stderr_text: str, events: dict) -> str:
     """The text that actually explains the failure.
 
-    Always the failed turn's message(s). For a non-zero exit, also the last error event and
-    the last lines of stderr (where the CLI prints its final error). Earlier, non-fatal error
-    events (reconnect notices and the like) are deliberately ignored.
+    Always the failed turn's message(s). For a non-zero exit, also the last non-reconnect error
+    event and the last non-reconnect lines of stderr (where the CLI prints its final error).
+    Earlier error events and reconnect notices are deliberately ignored.
     """
     parts = list(events.get("fatal_errors", []))
     if rc != 0:
-        if events.get("errors"):
-            parts.append(events["errors"][-1])
-        parts.append(tail(stderr_text, 8))
+        errors = events.get("errors", [])
+        last = next((e for e in reversed(errors) if not RECONNECT_PATTERN.match(e)), None)
+        lines = [l for l in (stderr_text or "").splitlines() if l.strip() and not RECONNECT_PATTERN.match(l)]
+        if not parts and not last and not lines:
+            # Nothing but reconnect notices: they are then the only evidence (e.g. retries
+            # exhausted on a rate limit), so keep them rather than hide a quota error.
+            last = errors[-1] if errors else None
+            lines = (stderr_text or "").splitlines()
+        if last:
+            parts.append(last)
+        parts.append("\n".join(lines[-8:]))
     return "\n".join(p for p in parts if p)
 
 
@@ -753,13 +767,16 @@ def setup_check(args) -> int:
     effort = cfg["codex"]["effort"]
     validate_model_effort(load_catalog(bin_path), model, effort)
     smoke = smoke_test(bin_path, model, effort)
-    cfg["verified"] = {"at": utc_now_iso(), "codexVersion": version, "smokeLatencySeconds": smoke["seconds"]}
-    atomic_write_json(config_path(), cfg)
+    if source == "config":
+        # Only stamp `verified` when the configured binary is the one that passed.
+        cfg["verified"] = {"at": utc_now_iso(), "codexVersion": version, "smokeLatencySeconds": smoke["seconds"]}
+        atomic_write_json(config_path(), cfg)
     _print_setup_summary(bin_path, version, login, model, effort, smoke, config_path())
     if source != "config":
         print(
             f"Note: this checked {bin_path} (from {source}), not the configured codex.bin "
-            f"{cfg['codex']['bin']}. Reviews also use the {source} binary while it is set."
+            f"{cfg['codex']['bin']}, so the saved config was not updated. "
+            f"Reviews also use the {source} binary while it is set."
         )
     return EXIT_OK
 
@@ -869,8 +886,10 @@ def cmd_review(args) -> int:
         rc, seconds = run_codex(argv, prompt_path, cwd, timeout, events, stderr)
         total_seconds += seconds
         if rc is None:
+            fallback = f" (This was the fresh fallback review. {followup_note})" if resume_failed_from else ""
             raise ReviewerError(
-                EXIT_TIMEOUT, f"Codex did not finish within {timeout}s and was killed. Run folder: {run_dir}"
+                EXIT_TIMEOUT,
+                f"Codex did not finish within {timeout}s and was killed.{fallback} Run folder: {run_dir}",
             )
         ev = parse_events(events)
         if isinstance(ev.get("usage"), dict):
@@ -973,7 +992,10 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--followup", action="store_true", help="resume this project's last review thread")
     r.add_argument("--model", help="override the configured model for this call")
     r.add_argument("--effort", help="override the configured effort for this call")
-    r.add_argument("--timeout", type=int, help="override the configured timeout (seconds)")
+    r.add_argument(
+        "--timeout", type=int,
+        help="override the configured timeout (seconds, per Codex run; a review makes at most 3 runs)",
+    )
     r.add_argument("--bin", help="explicit path to the codex executable")
     r.set_defaults(func=cmd_review)
     return p
@@ -984,6 +1006,12 @@ def _interrupt(signum, frame):
 
 
 def main(argv: list[str] | None = None) -> int:
+    # A non-UTF-8 stdout (e.g. an ASCII locale) must not turn a finished review into a traceback.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError):
+            pass
     for sig in (signal.SIGTERM, signal.SIGHUP):
         # Keep an inherited SIG_IGN (e.g. under nohup), so a detached review survives a hangup.
         if signal.getsignal(sig) != signal.SIG_IGN:

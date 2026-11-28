@@ -33,7 +33,7 @@ Live commands spend the user's Codex quota. Prefer the offline tests, and use `-
 - **Verdict rule:** `ACCEPTED` iff no issue is `medium`, `major` or `critical`. `normalize_review` enforces it in both directions.
 - **Config:** `${XDG_CONFIG_HOME:-~/.config}/external-reviewer/config.json`, written atomically and only after a passing smoke test.
 - **State:** `${XDG_STATE_HOME:-~/.local/state}/external-reviewer/`.
-  - `runs/<project-slug>/<ts>/` holds `brief.md`, `prompt.md`, `events.jsonl`, `stderr.txt` and `result.json`.
+  - `runs/<project-slug>/<ts>/` holds `brief.md`, `prompt.md` (as sent), `events*.jsonl`, `stderr*.txt`, `last-message*.json` and `result.json`. The `-retry` suffix marks the malformed-output retry. The `-fresh` suffix and `prompt-fresh.md` mark the fallback after a failed `--followup` resume.
   - `threads/<slug>.json` holds the last thread id, for `--followup`.
 - **Codex binary precedence:** `--bin` > `$EXTERNAL_REVIEWER_CODEX_BIN` > config `codex.bin` > `codex` on PATH. A set-but-bogus path is an error, not a fallthrough. Only the standalone CLI is supported.
 - **Exit codes** are a contract with the review skill's table: 0 ok, 2 not configured, 3 Codex missing or not logged in, 4 timeout, 5 malformed twice, 6 other Codex error (including quota), 7 invalid input. argparse errors are remapped to 7, because 2 means "not configured". If you change a code, update the review skill, the README and the tests together.
