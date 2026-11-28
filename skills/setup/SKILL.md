@@ -44,7 +44,7 @@ If the chosen family has more than one model, ask again, showing each slug with 
 
 ### 4. Choose the effort
 
-Ask with the chosen model's `efforts` list. With "Codex default", offer only the levels that appear in the `efforts` list of every model in `families` (Codex picks the model, so only those are safe), in the order `high`, `medium`, `low`, `xhigh`. Mark `recommendedEffort` (`high`) as "(Recommended)". Mention that `xhigh`, `max` and `ultra` are slow and use quota faster, and that `ultra` also delegates work to sub-agents. With more than 4 levels, show `high`, `medium`, `low` and `xhigh`, and leave the rest to "Other".
+Ask with the chosen model's `efforts` list. With "Codex default", offer only the levels that appear in the `efforts` list of every model in `families` (Codex picks the model, so only those are safe), in the order `high`, `medium`, `low`, `xhigh`, then any others. If no level is common to all models, don't offer an effort: tell the user Codex default can't be set up safely with this catalog and go back to step 2 to pick a concrete model. Mark `recommendedEffort` (`high`) as "(Recommended)" only when it is among the offered levels; otherwise mark the first offered level. Mention that `xhigh`, `max` and `ultra` are slow and use quota faster, and that `ultra` also delegates work to sub-agents. With more than 4 levels, show `high`, `medium`, `low` and `xhigh`, and leave the rest to "Other".
 
 ### 5. Test and save
 
