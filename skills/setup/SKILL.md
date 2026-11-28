@@ -36,7 +36,7 @@ Tell the user, in one line, which Codex was found (path and version) and that it
 
 ### 2. Choose the model family
 
-Use AskUserQuestion. Offer one option per family from `families`, at most 3, newest-looking first. Add **"Codex default"** as the last option: no `-m` flag, so Codex picks its own default model. Offer it only when every model in `families` has a non-empty `efforts` list and at least one level appears in all of them. Codex picks the model, so only those levels are safe. If there is no such level, leave Codex default out and say why in one line. If there are more than 3 families, the user can type another via "Other".
+Use AskUserQuestion. Offer one option per family from `families`, at most 3, newest-looking first. Add **"Codex default"** as the last option: no `-m` flag, so Codex picks its own default model. Offer it only when every model in `families` has a non-empty `efforts` list and at least one level appears in all of them. Codex picks the model, so only those levels are safe. If there is no such level, leave Codex default out and say why in one line. If there are more than 3 families, the user can type another via "Other". If `families` is empty (the catalog lists no models), skip the questions. Tell the user, then go straight to step 5 with Codex default and `medium`. If that smoke test fails, relay the message and stop, since there is no model to fall back to.
 
 ### 3. Choose the variant
 
