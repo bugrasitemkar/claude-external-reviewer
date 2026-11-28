@@ -533,6 +533,33 @@ class UnitTests(unittest.TestCase):
 
         walk(self.schema)
 
+    def classify(self, rc, stderr="", errors=(), fatal=()):
+        ev = {"errors": list(errors) + list(fatal), "fatal_errors": list(fatal), "turn_failed": bool(fatal)}
+        return reviewer.classify_failure(rc, stderr, ev)
+
+    def test_incidental_401_429_are_not_auth_or_quota(self):
+        err = self.classify(1, "Traceback: parse error at line 401, column 429")
+        self.assertEqual(err.code, reviewer.EXIT_CODEX_ERROR)
+        self.assertFalse(err.quota)
+
+    def test_anchored_status_codes_are_recognised(self):
+        self.assertEqual(self.classify(1, "ERROR: unexpected status 401 from backend").code, reviewer.EXIT_CODEX_UNAVAILABLE)
+        self.assertTrue(self.classify(1, "ERROR: HTTP 429 returned").quota)
+        self.assertEqual(self.classify(1, "ERROR: 401 Unauthorized").code, reviewer.EXIT_CODEX_UNAVAILABLE)
+        self.assertTrue(self.classify(1, "You've hit your usage limit.").quota)
+
+    def test_earlier_non_fatal_error_events_are_ignored(self):
+        err = self.classify(1, "ERROR: stream disconnected",
+                            errors=["Reconnecting... rate limit exceeded (429)", "stream disconnected"])
+        self.assertEqual(err.code, reviewer.EXIT_CODEX_ERROR)
+        self.assertFalse(err.quota)
+
+    def test_exit_0_uses_only_the_failed_turn_message(self):
+        err = self.classify(0, "", errors=["Reconnecting... rate limit exceeded"], fatal=["context window exceeded"])
+        self.assertFalse(err.quota)
+        self.assertIn("failed turn", err.message)
+        self.assertTrue(self.classify(0, "", fatal=["You've hit your usage limit"]).quota)
+
     def test_model_family(self):
         self.assertEqual(reviewer.model_family("gpt-6-luna"), "gpt-6")
         self.assertEqual(reviewer.model_family("gpt-5.6-terra"), "gpt-5.6")

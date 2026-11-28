@@ -479,7 +479,7 @@ def run_codex(argv, prompt_path: Path, cwd: Path, timeout: int, events_path: Pat
 
 
 def parse_events(events_path: Path) -> dict:
-    info: dict = {"thread_id": None, "usage": None, "errors": [], "turn_failed": False}
+    info: dict = {"thread_id": None, "usage": None, "errors": [], "turn_failed": False, "fatal_errors": []}
     try:
         lines = events_path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
@@ -504,23 +504,49 @@ def parse_events(events_path: Path) -> dict:
             info["errors"].append(str(msg or ev))
             if etype == "turn.failed":
                 info["turn_failed"] = True
+                info["fatal_errors"].append(str(msg or ev))
     return info
 
 
+# Matched only against the decisive failure text (see _decisive_text), never against every
+# line Codex printed: incidental mentions ("at line 401", "Reconnecting... rate limit") must
+# not turn into "run codex login" or "quota hit". Bare status numbers need HTTP-ish context.
 AUTH_PATTERN = re.compile(
-    r"not logged in|unauthori[sz]ed|\b401\b|authentication (?:failed|failure|required|error)"
-    r"|(?:log|sign) ?in again|token (?:has |was )?(?:expired|already used)",
+    r"not logged in|unauthori[sz]ed|authentication (?:failed|failure|required|error)"
+    r"|(?:log|sign) ?in again|token (?:has |was )?(?:expired|already used)"
+    r"|\b(?:status|http|code)\W{0,3}401\b",
     re.I,
 )
-QUOTA_PATTERN = re.compile(r"usage limit|rate limit|\b429\b|quota", re.I)
+QUOTA_PATTERN = re.compile(
+    r"usage limit|rate[ -]limit(?:ed| exceeded| reached)|too many requests"
+    r"|quota (?:exceeded|reached)|exceeded your (?:current )?quota|insufficient_quota"
+    r"|\b(?:status|http|code)\W{0,3}429\b",
+    re.I,
+)
+
+
+def _decisive_text(rc: int, stderr_text: str, events: dict) -> str:
+    """The text that actually explains the failure.
+
+    Always the failed turn's message(s). For a non-zero exit, also the last error event and
+    the last lines of stderr (where the CLI prints its final error). Earlier, non-fatal error
+    events (reconnect notices and the like) are deliberately ignored.
+    """
+    parts = list(events.get("fatal_errors", []))
+    if rc != 0:
+        if events.get("errors"):
+            parts.append(events["errors"][-1])
+        parts.append(tail(stderr_text, 8))
+    return "\n".join(p for p in parts if p)
 
 
 def classify_failure(rc: int, stderr_text: str, events: dict) -> ReviewerError:
-    text = (stderr_text or "") + "\n" + "\n".join(events.get("errors", []))
-    detail = tail(text, 8) or f"exit code {rc}"
-    if AUTH_PATTERN.search(text):
+    decisive = _decisive_text(rc, stderr_text, events)
+    detail = decisive.strip() or tail((stderr_text or "") + "\n" + "\n".join(events.get("errors", [])), 8)
+    detail = detail or f"exit code {rc}"
+    if AUTH_PATTERN.search(decisive):
         return ReviewerError(EXIT_CODEX_UNAVAILABLE, f"Codex authentication failed. Run `codex login`. Details:\n{detail}")
-    if QUOTA_PATTERN.search(text):
+    if QUOTA_PATTERN.search(decisive):
         err = ReviewerError(EXIT_CODEX_ERROR, f"Codex quota or rate limit hit; try again later. Details:\n{detail}")
         err.quota = True
         return err
@@ -604,12 +630,10 @@ def smoke_test(bin_path: str, model, effort: str, timeout: int = SMOKE_TIMEOUT) 
         if rc != 0:
             raise classify_failure(rc, stderr.read_text(encoding="utf-8", errors="replace"), ev)
         review, err = read_output(out, schema)
-        if review is None and ev.get("errors"):
-            # Same rule as a review: only a failed turn or an auth/quota error is fatal; a
-            # non-fatal `error` event (e.g. a reconnect) leaves this a malformed-output failure.
-            failure = classify_failure(rc, stderr.read_text(encoding="utf-8", errors="replace"), ev)
-            if ev.get("turn_failed") or failure.code == EXIT_CODEX_UNAVAILABLE or failure.quota:
-                raise failure
+        if review is None and ev.get("turn_failed"):
+            # Same rule as a review: a failed turn is fatal and classified; a non-fatal `error`
+            # event (e.g. a reconnect) leaves this a malformed-output failure.
+            raise classify_failure(rc, stderr.read_text(encoding="utf-8", errors="replace"), ev)
         if review is None:
             raise ReviewerError(EXIT_MALFORMED, f"Smoke test output was malformed: {err}.")
         if review.get("verdict") != "ACCEPTED" or review.get("issues"):
@@ -856,13 +880,10 @@ def cmd_review(args) -> int:
                     total_usage[k] = total_usage.get(k, 0) + v
         review, malformed = read_output(out, schema) if rc == 0 else (None, None)
         stderr_text = stderr.read_text(encoding="utf-8", errors="replace")
-        failed_turn = False
-        if rc == 0 and review is None and ev.get("errors"):
-            # A failed turn can still exit 0. Treat it as fatal (no "malformed" retry, which would
-            # retry quota errors) when Codex says the turn failed or the error is auth/quota;
-            # a non-fatal `error` event alone still gets the normal malformed-output retry.
-            probe = classify_failure(rc, stderr_text, ev)
-            failed_turn = ev.get("turn_failed") or probe.code == EXIT_CODEX_UNAVAILABLE or probe.quota
+        # A failed turn can still exit 0. Only a real turn.failed is fatal there (no "malformed"
+        # retry, which would retry quota errors); a non-fatal `error` event alone still gets the
+        # normal malformed-output retry.
+        failed_turn = rc == 0 and review is None and bool(ev.get("turn_failed"))
         if rc != 0 or failed_turn:
             err = classify_failure(rc, stderr_text, ev)
             if thread_id and attempt == 1 and err.code == EXIT_CODEX_ERROR and not err.quota:
