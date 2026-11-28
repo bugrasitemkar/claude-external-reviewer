@@ -1,0 +1,10 @@
+{
+  "name": "external-reviewer",
+  "version": "0.1.0",
+  "description": "An advisor-style external reviewer for Claude Code: OpenAI Codex inspects your project read-only and returns ACCEPTED or ISSUES with severity-classified findings.",
+  "author": {
+    "name": "Bugra Sitemkar"
+  },
+  "license": "MIT",
+  "keywords": ["review", "reviewer", "codex", "second-opinion", "advisor"]
+}

@@ -1,0 +1,14 @@
+{
+  "name": "external-reviewer-local",
+  "description": "Local marketplace for the external-reviewer plugin",
+  "owner": {
+    "name": "Bugra Sitemkar"
+  },
+  "plugins": [
+    {
+      "name": "external-reviewer",
+      "source": "./",
+      "description": "Advisor-style external review by OpenAI Codex: ACCEPTED or ISSUES with minor/medium/major/critical findings."
+    }
+  ]
+}

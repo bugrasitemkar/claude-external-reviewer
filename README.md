@@ -1,0 +1,189 @@
+# external-reviewer
+
+**external-reviewer** is a Claude Code plugin that gives Claude an advisor-style second opinion from a different model.
+
+When Claude reaches a checkpoint on non-trivial work, it writes a short brief: the goal, what it did or plans to do, what to inspect, and what to verify. The standalone [Codex CLI](https://developers.openai.com/codex/cli) then investigates your project **read-only** and returns a structured verdict:
+
+- **`ACCEPTED`** or **`ISSUES`**
+- the reviewer's own comment
+- issues classified **minor**, **medium**, **major** or **critical**, each with a location, the evidence and a recommendation
+
+A single agent tends to anchor on its own work and stop early. A separate reviewer from a different model family catches things the author passed over.
+
+## Requirements
+
+- **Claude Code**
+- **The standalone Codex CLI**, with `codex` on your `PATH`, logged in (`codex login`). The Codex bundled inside the ChatGPT desktop app is not supported.
+- **python3** (standard library only; nothing to `pip install`)
+
+## Install
+
+From inside Claude Code, add this repo as a local marketplace and install the plugin:
+
+```
+/plugin marketplace add /path/to/external-reviewer
+/plugin install external-reviewer@external-reviewer-local
+```
+
+Or load it for a single session without installing:
+
+```bash
+claude --plugin-dir /path/to/external-reviewer
+```
+
+## Setup
+
+```
+/external-reviewer:setup
+```
+
+Setup does the following:
+
+1. Finds Codex and prints its path and version.
+2. Checks that you are logged in.
+3. Reads the live model catalog (`codex debug models`) and asks for the model family, then the variant, then the reasoning effort. It offers only the levels that model supports; `high` is recommended.
+4. Runs a **real** read-only test review. The config is saved only if the test passes.
+
+To re-verify a saved setup at any time:
+
+```
+/external-reviewer:setup --check
+```
+
+or, from a shell:
+
+```bash
+python3 scripts/reviewer.py setup --check
+```
+
+## Usage
+
+Claude can call the `external-reviewer` skill on its own, like an advisor. It does this for non-trivial work before committing to an approach and before declaring the work done. You can also ask for a review yourself:
+
+```
+/external-reviewer:external-reviewer focus on the error handling in the new upload path
+/external-reviewer:external-reviewer --followup
+```
+
+`--followup` resumes the previous Codex thread for the same project, so the reviewer keeps the context of its earlier review. It still re-reads the source before concluding.
+
+Claude treats the result as advice. It checks each medium-or-higher finding against the source, fixes what holds up, and says so explicitly, with evidence, when it disagrees.
+
+### Example output
+
+```
+## External review: ISSUES
+
+Reviewer: codex (gpt-6-luna, effort high) · 48.2s · thread 01a2…
+
+**Reviewer's comment:** The overdraft guard is inverted, so valid withdrawals fail and overdrafts succeed.
+
+| Severity | ID | Issue | Location |
+|---|---|---|---|
+| critical | R1 | Insufficient-funds check is inverted | bank.py:12 |
+
+**Unverified:** none
+```
+
+The full result is saved as JSON:
+
+```json
+{
+  "verdict": "ISSUES",
+  "summary": "The overdraft guard is inverted ...",
+  "issues": [
+    {
+      "id": "R1",
+      "severity": "critical",
+      "title": "Insufficient-funds check is inverted",
+      "location": "bank.py:12",
+      "evidence": "`if amount < balance: raise ValueError(...)` rejects normal withdrawals and lets amount > balance through.",
+      "recommendation": "Use `if amount > balance:`."
+    }
+  ],
+  "unverified": [],
+  "meta": { "model": "gpt-6-luna", "effort": "high", "threadId": "…", "runDir": "…" }
+}
+```
+
+### Severity and verdict
+
+| Severity | Meaning |
+|---|---|
+| **critical** | Security hole, data loss, crash or broken core path, or a fundamentally wrong plan |
+| **major** | Incorrect behaviour, unmet requirement, or regression in realistic use |
+| **medium** | Edge-case bug, missing error handling, overclaim, or risky assumption |
+| **minor** | Style, naming, clarity, or a nice-to-have |
+
+The verdict is **`ACCEPTED` if and only if no issue is medium or higher**; minor issues may still be listed. The script enforces this. If Codex says `ACCEPTED` but lists a major issue, the verdict is normalised to `ISSUES` and the change is noted.
+
+## Configuration
+
+The config lives at `~/.config/external-reviewer/config.json`, or under `$XDG_CONFIG_HOME` if that is set:
+
+```json
+{
+  "version": 1,
+  "reviewer": "codex",
+  "codex": {
+    "bin": "/Users/you/.local/bin/codex",
+    "model": "gpt-6-luna",
+    "effort": "high",
+    "timeoutSeconds": 900
+  },
+  "verified": {
+    "at": "2026-11-28T10:00:00Z",
+    "codexVersion": "codex-cli 0.172.0",
+    "smokeLatencySeconds": 6.1
+  }
+}
+```
+
+- `"model": null` means Codex's own default model.
+- **Per-call overrides:** `review --model <slug> --effort <level> --timeout <seconds>`.
+- **Codex binary:** set `EXTERNAL_REVIEWER_CODEX_BIN` to use a different one. Precedence is `--bin` > `EXTERNAL_REVIEWER_CODEX_BIN` > config `codex.bin` > `codex` on `PATH`. An explicitly set path that doesn't exist is an error, not a silent fallback.
+- **Run artifacts:** each review's brief, the prompt sent, the raw events, stderr and `result.json` are kept under `~/.local/state/external-reviewer/runs/<project>/<timestamp>/` (or under `$XDG_STATE_HOME`). Nothing is written inside the reviewed project.
+- **`~/.codex/config.toml` is never modified.**
+
+### Exit codes (`scripts/reviewer.py`)
+
+| Code | Meaning |
+|---|---|
+| 0 | Review produced (either verdict), or setup succeeded |
+| 2 | Not configured: run `/external-reviewer:setup` |
+| 3 | Codex missing or not logged in |
+| 4 | Timeout or stall (Codex is killed) |
+| 5 | Malformed output after one retry |
+| 6 | Other Codex error, including quota or rate limits (stderr tail included) |
+| 7 | Invalid input: bad arguments, unknown model, unsupported effort, or missing brief |
+
+A failure is never reported as `ACCEPTED`.
+
+## Troubleshooting
+
+- **`Codex CLI not found on PATH`:** install the standalone Codex CLI and make sure `command -v codex` finds it. Alternatively, set `EXTERNAL_REVIEWER_CODEX_BIN` to its absolute path.
+- **`Codex is not logged in`:** run `codex login` (in Claude Code: `! codex login`), then `/external-reviewer:setup --check`.
+- **Timeouts (exit 4):** high efforts on large briefs can take many minutes. Narrow the brief, pass `--timeout`, or choose a lower effort in setup.
+- **Quota or rate limit (exit 6):** wait for the limit to reset. The plugin does not retry these.
+- **"Effort 'x' is not supported by <model>":** each model supports its own set of levels, so pick one of the levels listed in the message.
+
+## Privacy
+
+The brief and any project files Codex reads are sent to OpenAI under your Codex account. Claude is instructed never to put secrets or credentials in a brief. Review what's in the repository before asking for a review of sensitive code.
+
+## Development
+
+```bash
+python3 -m unittest discover -s tests              # offline tests, using a fake codex
+claude plugin validate .                           # validate plugin + marketplace manifests
+python3 scripts/reviewer.py setup --check          # live: re-verify against the real Codex
+python3 scripts/reviewer.py review --brief tests/fixtures/planted-bug.brief.md --cwd tests/fixtures/planted-bug --effort low
+```
+
+## Acknowledgements
+
+Derived from [TandemKit](https://github.com/FlineDev/TandemKit) by Cihat Gündüz (FlineDev), MIT licensed. external-reviewer keeps TandemKit's hardened, evidence-first evaluator rules and its severity-based review idea, and reduces them to a single on-demand external review.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

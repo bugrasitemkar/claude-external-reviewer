@@ -1,0 +1,54 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary", "issues", "unverified"],
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": ["ACCEPTED", "ISSUES"]
+    },
+    "summary": {
+      "type": "string",
+      "description": "The reviewer's own overall comment: its opinion of the work or plan, not a recap of the brief."
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "severity", "title", "location", "evidence", "recommendation"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Sequential id: R1, R2, ..."
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["minor", "medium", "major", "critical"]
+          },
+          "title": {
+            "type": "string"
+          },
+          "location": {
+            "type": ["string", "null"],
+            "description": "path:line relative to the project root, or null when the issue is not tied to a location."
+          },
+          "evidence": {
+            "type": "string",
+            "description": "What the reviewer actually observed (file contents, command output)."
+          },
+          "recommendation": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "unverified": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "description": "Something the reviewer could not check, and why."
+      }
+    }
+  }
+}
