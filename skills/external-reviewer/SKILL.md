@@ -49,7 +49,7 @@ Run this with the Bash tool and `run_in_background: true`. Reviews can take seve
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/reviewer.py" review --brief "<brief path>" --cwd "<project root>"
 ```
 
-- Add `--followup` when this is a second look at the same work after you addressed earlier findings (for example the "before done" checkpoint after a "before approach" review). It resumes the previous Codex thread for this project, so the reviewer keeps its context. Pass `--followup` when the user's arguments include it.
+- Add `--followup` when this is a second look at the same work after you addressed earlier findings (for example the "before done" checkpoint after a "before approach" review). It resumes the previous Codex thread for this project, so the reviewer keeps its context. If the old thread can't be resumed, the script runs a fresh review instead and notes it in the output. Pass `--followup` when the user's arguments include it.
 - Optional per-call overrides: `--model <slug>`, `--effort <level>`, `--timeout <seconds>`.
 - Then **wait for the completion notification**. Don't poll with `sleep`. Keep doing other independent work meanwhile if there is any, but don't act on the matter under review until the result arrives.
 
@@ -60,7 +60,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/reviewer.py" review --brief "<brief path>
 | 0 | Review produced | Present it (step 4) |
 | 2 | Not configured | Tell the user to run `/external-reviewer:setup` |
 | 3 | Codex missing or not logged in | Relay the message (it names the fix, e.g. `! codex login`) |
-| 4 | Timeout or stall | Report it; offer a retry with a narrower brief or higher `--timeout` |
+| 4 | Timeout | Report it; offer a retry with a narrower brief or higher `--timeout` |
 | 5 | Malformed output after one retry | Report it with the run folder |
 | 6 | Other Codex error (incl. quota or rate limit) | Relay the stderr tail; don't retry quota errors |
 | 7 | Invalid input | Fix the brief path, model or effort, and rerun |

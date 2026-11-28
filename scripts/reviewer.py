@@ -14,7 +14,7 @@ Exit codes:
   0 review produced (either verdict) / setup succeeded
   2 not configured (run /external-reviewer:setup)
   3 Codex missing or not logged in
-  4 timeout or stall
+  4 timeout (Codex is killed)
   5 malformed output after one retry
   6 other Codex error (stderr tail included)
   7 invalid input (bad arguments, unknown model, unsupported effort, missing brief)
@@ -80,6 +80,7 @@ class ReviewerError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.quota = False  # set by classify_failure for quota / rate-limit errors
 
 
 # ---------------------------------------------------------------------------
@@ -129,7 +130,7 @@ def load_config() -> dict:
         )
     try:
         cfg = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ReviewerError(
             EXIT_NOT_CONFIGURED, f"Config {path} is unreadable ({exc}). Re-run /external-reviewer:setup."
         )
@@ -168,13 +169,16 @@ def project_slug(cwd: Path) -> str:
 def new_run_dir(slug: str) -> Path:
     base = state_dir() / "runs" / slug
     stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    base.mkdir(parents=True, exist_ok=True)
     candidate = base / stamp
     n = 2
-    while candidate.exists():
-        candidate = base / f"{stamp}-{n}"
-        n += 1
-    candidate.mkdir(parents=True)
-    return candidate
+    while True:
+        try:
+            candidate.mkdir()
+            return candidate
+        except FileExistsError:
+            candidate = base / f"{stamp}-{n}"
+            n += 1
 
 
 def thread_file(slug: str) -> Path:
@@ -185,7 +189,9 @@ def load_thread(slug: str) -> str | None:
     path = thread_file(slug)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
         return None
     tid = data.get("lastThreadId")
     return tid if isinstance(tid, str) and tid else None
@@ -195,6 +201,13 @@ def save_thread(slug: str, thread_id: str, cwd: Path) -> None:
     atomic_write_json(
         thread_file(slug), {"lastThreadId": thread_id, "cwd": str(cwd), "updated": utc_now_iso()}
     )
+
+
+def clear_thread(slug: str) -> None:
+    try:
+        thread_file(slug).unlink()
+    except FileNotFoundError:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -445,6 +458,10 @@ def run_codex(argv, prompt_path: Path, cwd: Path, timeout: int, events_path: Pat
         except subprocess.TimeoutExpired:
             _kill_tree(proc)
             return None, time.monotonic() - start
+        except BaseException:
+            # Codex runs in its own session, so a SIGINT/SIGTERM sent to us never reaches it.
+            _kill_tree(proc)
+            raise
     return rc, time.monotonic() - start
 
 
@@ -475,7 +492,10 @@ def parse_events(events_path: Path) -> dict:
     return info
 
 
-AUTH_PATTERN = re.compile(r"not logged in|unauthori[sz]ed|\b401\b|authentication|log ?in again|token (has )?expired", re.I)
+AUTH_PATTERN = re.compile(
+    r"not logged in|unauthori[sz]ed|\b401\b|authentication (?:failed|required|error)|log ?in again|token (has )?expired",
+    re.I,
+)
 QUOTA_PATTERN = re.compile(r"usage limit|rate limit|\b429\b|quota", re.I)
 
 
@@ -485,7 +505,9 @@ def classify_failure(rc: int, stderr_text: str, events: dict) -> ReviewerError:
     if AUTH_PATTERN.search(text):
         return ReviewerError(EXIT_CODEX_UNAVAILABLE, f"Codex authentication failed. Run `codex login`. Details:\n{detail}")
     if QUOTA_PATTERN.search(text):
-        return ReviewerError(EXIT_CODEX_ERROR, f"Codex quota or rate limit hit; try again later. Details:\n{detail}")
+        err = ReviewerError(EXIT_CODEX_ERROR, f"Codex quota or rate limit hit; try again later. Details:\n{detail}")
+        err.quota = True
+        return err
     return ReviewerError(EXIT_CODEX_ERROR, f"Codex exited with code {rc}. Details:\n{detail}")
 
 
@@ -515,7 +537,7 @@ def exec_argv(bin_path, cwd: Path, model, effort, out_path: Path, ephemeral: boo
         "--json",
         "--output-schema", str(SCHEMA_PATH),
         "-o", str(out_path),
-        "-c", f'model_reasoning_effort="{effort}"',
+        "-c", f"model_reasoning_effort={json.dumps(effort)}",
     ]
     if model:
         argv += ["-m", model]
@@ -533,7 +555,7 @@ def resume_argv(bin_path, thread_id: str, model, effort, out_path: Path) -> list
         "--json",
         "--output-schema", str(SCHEMA_PATH),
         "-o", str(out_path),
-        "-c", f'model_reasoning_effort="{effort}"',
+        "-c", f"model_reasoning_effort={json.dumps(effort)}",
     ]
     if model:
         argv += ["-m", model]
@@ -564,6 +586,8 @@ def smoke_test(bin_path: str, model, effort: str, timeout: int = SMOKE_TIMEOUT) 
         if rc != 0:
             raise classify_failure(rc, stderr.read_text(encoding="utf-8", errors="replace"), ev)
         review, err = read_output(out, schema)
+        if review is None and ev.get("errors"):
+            raise classify_failure(rc, stderr.read_text(encoding="utf-8", errors="replace"), ev)
         if review is None:
             raise ReviewerError(EXIT_MALFORMED, f"Smoke test output was malformed: {err}.")
         if review.get("verdict") != "ACCEPTED" or review.get("issues"):
@@ -691,6 +715,10 @@ def build_prompt(brief: str, followup: bool) -> str:
     return f"{instructions}\n\n---\n\n# Brief\n\n{brief.strip()}\n"
 
 
+def _cell(value) -> str:
+    return " ".join(str(value).split()).replace("|", "\\|")
+
+
 def render(result: dict) -> str:
     meta = result.get("meta", {})
     lines = [f"## External review: {result['verdict']}", ""]
@@ -704,8 +732,9 @@ def render(result: dict) -> str:
     if issues:
         lines += ["| Severity | ID | Issue | Location |", "|---|---|---|---|"]
         for i in issues:
-            title = str(i.get("title", "")).replace("|", "\\|")
-            lines.append(f"| {i['severity']} | {i['id']} | {title} | {i.get('location') or '-'} |")
+            lines.append(
+                f"| {i['severity']} | {_cell(i['id'])} | {_cell(i.get('title', ''))} | {_cell(i.get('location') or '-')} |"
+            )
         lines.append("")
         for i in issues:
             lines.append(f"**{i['id']} [{i['severity']}] {i.get('title', '')}** ({i.get('location') or 'no location'})")
@@ -733,7 +762,7 @@ def cmd_review(args) -> int:
     brief_path = Path(args.brief).expanduser()
     try:
         brief = brief_path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise ReviewerError(EXIT_INVALID_INPUT, f"Cannot read brief {args.brief}: {exc}")
     if not brief.strip():
         raise ReviewerError(EXIT_INVALID_INPUT, f"Brief {args.brief} is empty.")
@@ -764,9 +793,13 @@ def cmd_review(args) -> int:
     review = None
     ev: dict = {}
     seconds = 0.0
+    total_seconds = 0.0
     malformed = None
-    for attempt in (1, 2):
-        suffix = "" if attempt == 1 else "-retry"
+    attempt = 0
+    resume_failed_from = None
+    while attempt < 2:
+        attempt += 1
+        suffix = ("" if attempt == 1 else "-retry") + ("-fresh" if resume_failed_from else "")
         out = run_dir / f"last-message{suffix}.json"
         events = run_dir / f"events{suffix}.jsonl"
         stderr = run_dir / f"stderr{suffix}.txt"
@@ -775,16 +808,31 @@ def cmd_review(args) -> int:
         else:
             argv = exec_argv(bin_path, cwd, model, effort, out, ephemeral=False)
         rc, seconds = run_codex(argv, prompt_path, cwd, timeout, events, stderr)
+        total_seconds += seconds
         if rc is None:
             raise ReviewerError(
                 EXIT_TIMEOUT, f"Codex did not finish within {timeout}s and was killed. Run folder: {run_dir}"
             )
         ev = parse_events(events)
-        if rc != 0:
+        review, malformed = read_output(out, schema) if rc == 0 else (None, None)
+        if rc != 0 or (review is None and ev.get("errors")):
+            # A failed turn can still exit 0; never retry it as "malformed" (that would retry quota errors).
             err = classify_failure(rc, stderr.read_text(encoding="utf-8", errors="replace"), ev)
+            if thread_id and err.code == EXIT_CODEX_ERROR and not getattr(err, "quota", False):
+                # The saved thread can't be resumed (e.g. the Codex session was pruned):
+                # forget it and run one fresh review instead of failing every --followup.
+                resume_failed_from = thread_id
+                clear_thread(slug)
+                thread_id = None
+                followup_note = (
+                    f"Resuming thread {resume_failed_from} failed ({tail(err.message, 1)}); "
+                    "ran a fresh review instead."
+                )
+                prompt_path.write_text(build_prompt(brief, followup=False), encoding="utf-8")
+                attempt = 0
+                continue
             err.message += f"\nRun folder: {run_dir}"
             raise err
-        review, malformed = read_output(out, schema)
         if review is not None:
             break
     if review is None:
@@ -805,10 +853,11 @@ def cmd_review(args) -> int:
         "threadId": final_thread,
         "followup": bool(thread_id),
         "resumedThreadId": thread_id,
+        "resumeFailedThreadId": resume_failed_from,
         "followupNote": followup_note,
         "normalization": note,
         "usage": ev.get("usage"),
-        "durationSeconds": round(seconds, 1),
+        "durationSeconds": round(total_seconds, 1),
         "attempts": attempt,
         "cwd": str(cwd),
         "runDir": str(run_dir),
@@ -858,7 +907,13 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _interrupt(signum, frame):
+    raise KeyboardInterrupt
+
+
 def main(argv: list[str] | None = None) -> int:
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, _interrupt)
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)

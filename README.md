@@ -65,7 +65,7 @@ Claude can call the `external-reviewer` skill on its own, like an advisor. It do
 /external-reviewer:external-reviewer --followup
 ```
 
-`--followup` resumes the previous Codex thread for the same project, so the reviewer keeps the context of its earlier review. It still re-reads the source before concluding.
+`--followup` resumes the previous Codex thread for the same project, so the reviewer keeps the context of its earlier review. It still re-reads the source before concluding. If that thread can no longer be resumed (for example, the Codex session was pruned), it falls back to a fresh review and says so. Quota errors are never retried.
 
 Claude treats the result as advice. It checks each medium-or-higher finding against the source, fixes what holds up, and says so explicitly, with evidence, when it disagrees.
 
@@ -152,7 +152,7 @@ The config lives at `~/.config/external-reviewer/config.json`, or under `$XDG_CO
 | 0 | Review produced (either verdict), or setup succeeded |
 | 2 | Not configured: run `/external-reviewer:setup` |
 | 3 | Codex missing or not logged in |
-| 4 | Timeout or stall (Codex is killed) |
+| 4 | Timeout (Codex is killed) |
 | 5 | Malformed output after one retry |
 | 6 | Other Codex error, including quota or rate limits (stderr tail included) |
 | 7 | Invalid input: bad arguments, unknown model, unsupported effort, or missing brief |

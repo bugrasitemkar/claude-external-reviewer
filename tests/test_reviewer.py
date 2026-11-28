@@ -392,6 +392,74 @@ class ReviewTests(Base):
         self.assertTrue(result["meta"]["followup"])
         self.assertEqual(result["meta"]["threadId"], "thread-fresh-0001")
 
+    def test_followup_falls_back_to_fresh_when_resume_fails(self):
+        self.assertEqual(self.e.review().returncode, 0)
+        r = self.e.review("--followup", FAKE_CODEX_RESUME_MODE="error")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        argvs = [c["argv"] for c in self.e.exec_calls()]
+        self.assertEqual(argvs[1][1], "resume")
+        self.assertNotEqual(argvs[2][1], "resume")
+        self.assertIn("External Reviewer Instructions", self.e.exec_calls()[2]["stdin"])  # full instructions again
+        result = self.result_json(r.stdout)
+        self.assertFalse(result["meta"]["followup"])
+        self.assertEqual(result["meta"]["resumeFailedThreadId"], "thread-fresh-0001")
+        self.assertIn("ran a fresh review instead", r.stdout)
+
+    def test_followup_quota_error_is_not_retried_fresh(self):
+        self.assertEqual(self.e.review().returncode, 0)
+        r = self.e.review("--followup", FAKE_CODEX_RESUME_MODE="quota_error")
+        self.assertEqual(r.returncode, 6)
+        self.assertEqual(len(self.e.exec_calls()), 2)
+
+    def test_failed_turn_with_exit_0_is_classified_not_retried(self):
+        r = self.e.review(FAKE_CODEX_MODE="turn_failed_quota")
+        self.assertEqual(r.returncode, 6)
+        self.assertIn("quota or rate limit", r.stderr)
+        self.assertEqual(len(self.e.exec_calls()), 1)
+
+    def test_sigterm_kills_codex_child(self):
+        env = dict(self.e.env, FAKE_CODEX_MODE="hang")
+        proc = subprocess.Popen(
+            [sys.executable, str(REVIEWER), "review", "--brief", str(self.e.brief), "--cwd", str(self.e.project)],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        pidfile = self.e.tmp / "pid"
+        deadline = time.monotonic() + 20
+        while not pidfile.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(pidfile.exists(), "fake codex never started")
+        child = int(pidfile.read_text())
+        proc.terminate()
+        proc.communicate(timeout=30)
+        self.assertNotEqual(proc.returncode, 0)
+        time.sleep(0.3)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
+
+    def test_non_utf8_brief_exits_7(self):
+        self.e.brief.write_bytes(b"\xff\xfe broken")
+        r = self.e.review()
+        self.assertEqual(r.returncode, 7)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_non_utf8_config_exits_2(self):
+        self.e.config_file.write_bytes(b"\xff\xfe")
+        r = self.e.review()
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_same_second_run_dirs_do_not_collide(self):
+        old = os.environ.get("XDG_STATE_HOME")
+        os.environ["XDG_STATE_HOME"] = str(self.e.state_home)
+        try:
+            dirs = {reviewer.new_run_dir("proj-1234") for _ in range(5)}
+        finally:
+            if old is None:
+                os.environ.pop("XDG_STATE_HOME", None)
+            else:
+                os.environ["XDG_STATE_HOME"] = old
+        self.assertEqual(len(dirs), 5)
+
     def test_followup_without_previous_thread_runs_fresh(self):
         r = self.e.review("--followup")
         self.assertEqual(r.returncode, 0, r.stderr)
